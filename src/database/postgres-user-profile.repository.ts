@@ -73,9 +73,20 @@ export class PostgresUserProfileRepository implements IUserProfileRepository, On
   constructor(private readonly pool: Pool, private readonly noIndexes: boolean) {}
 
   async init(): Promise<void> {
-    await this.pool.query(SCHEMA_DDL);
-    // keep the schema identical, only the performance indexes differ
-    await this.pool.query(this.noIndexes ? DROP_INDEX_DDL : INDEX_DDL);
+    // serialize schema creation
+    const client = await this.pool.connect();
+    try {
+      await client.query('SELECT pg_advisory_lock(727272)');
+      try {
+        await client.query(SCHEMA_DDL);
+        // keep the schema identical, only the performance indexes differ
+        await client.query(this.noIndexes ? DROP_INDEX_DDL : INDEX_DDL);
+      } finally {
+        await client.query('SELECT pg_advisory_unlock(727272)');
+      }
+    } finally {
+      client.release();
+    }
   }
 
   async reset(): Promise<void> {

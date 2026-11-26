@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { Global, Logger, Module, Provider } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MongoClient } from 'mongodb';
@@ -15,13 +16,16 @@ const repositoryProvider: Provider = {
     const impl = (config.get<string>('DB_IMPL') ?? 'postgres').toLowerCase() as DbImpl;
     // NO_INDEXES=1: benchmark without secondary indexes (unique username/email stay)
     const noIndexes = /^(1|true|yes)$/i.test(config.get<string>('NO_INDEXES') ?? '');
+    // in cluster mode every worker process holds its own pool - size pools so
+    // their sum stays under Postgres' default max_connections=100
+    const workers = Math.max(1, Number(config.get<string>('WEB_CONCURRENCY') ?? os.cpus().length));
 
     let repo: IUserProfileRepository;
     switch (impl) {
       case 'postgres':
         repo = new PostgresUserProfileRepository(new Pool({
           connectionString: config.get<string>('PG_URI', 'postgres://sams:sams@127.0.0.1:5432/sams_media'),
-          max: 10,
+          max: workers > 1 ? Math.max(2, Math.floor(90 / workers)) : 10,
         }), noIndexes);
         break;
       case 'mongo': {

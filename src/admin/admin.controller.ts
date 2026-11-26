@@ -31,10 +31,13 @@ export class AdminController {
   @ApiOperation({ summary: 'Run the measured query workload against the active repo (all ops issued in parallel)' })
   @ApiQuery({ name: 'ops', required: false, example: 1000 })
   @ApiQuery({ name: 'warmup', required: false, example: 50 })
+  @ApiQuery({ name: 'workers', required: false, example: 8, description: 'Fan the benchmark out across N cluster workers' })
   bench(
     @Query('ops', new DefaultValuePipe(1000), ParseIntPipe) ops: number,
     @Query('warmup', new DefaultValuePipe(50), ParseIntPipe) warmup: number,
+    @Query('workers', new DefaultValuePipe(1), ParseIntPipe) workers: number,
+    @Query('raw', new DefaultValuePipe(0), ParseIntPipe) raw: number,
   ) {
-    return this.benchService.run(ops, warmup);
+    return this.benchService.run(ops, warmup, workers, raw === 1);
   }
 }
