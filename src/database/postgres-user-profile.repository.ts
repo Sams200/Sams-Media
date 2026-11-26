@@ -4,7 +4,12 @@ import { DbImpl, IUserProfileRepository } from './user-profile.repository.js';
 import { CreateUserProfileDto } from '../profiles/dto/create-user-profile.dto.js';
 import { newUserProfile, UserProfile } from '../profiles/entities/user-profile.js';
 
-const DDL = `
+const DROP_INDEX_DDL = `
+DROP INDEX IF EXISTS idx_users_created_at_id;
+DROP INDEX IF EXISTS idx_user_interests_interest;
+`;
+
+const SCHEMA_DDL = `
 CREATE TABLE IF NOT EXISTS users (
   id                  uuid PRIMARY KEY,
   username            text NOT NULL UNIQUE,
@@ -27,13 +32,16 @@ CREATE TABLE IF NOT EXISTS user_interests (
   interest text NOT NULL,
   PRIMARY KEY (user_id, interest)
 );
-CREATE INDEX IF NOT EXISTS idx_user_interests_interest ON user_interests (interest);
 CREATE TABLE IF NOT EXISTS user_social_links (
   user_id  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   platform text NOT NULL,
   url      text NOT NULL,
   PRIMARY KEY (user_id, platform)
 );
+`;
+
+const INDEX_DDL = `
+CREATE INDEX IF NOT EXISTS idx_user_interests_interest ON user_interests (interest);
 CREATE INDEX IF NOT EXISTS idx_users_created_at_id ON users (created_at DESC, id ASC);
 `;
 
@@ -62,10 +70,12 @@ const PROFILE_JOINS = `
 export class PostgresUserProfileRepository implements IUserProfileRepository, OnModuleDestroy {
   readonly impl: DbImpl = 'postgres';
 
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly noIndexes: boolean) {}
 
   async init(): Promise<void> {
-    await this.pool.query(DDL);
+    await this.pool.query(SCHEMA_DDL);
+    // keep the schema identical, only the performance indexes differ
+    await this.pool.query(this.noIndexes ? DROP_INDEX_DDL : INDEX_DDL);
   }
 
   async reset(): Promise<void> {

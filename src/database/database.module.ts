@@ -13,6 +13,8 @@ const repositoryProvider: Provider = {
     const logger = new Logger('DatabaseModule');
 
     const impl = (config.get<string>('DB_IMPL') ?? 'postgres').toLowerCase() as DbImpl;
+    // NO_INDEXES=1: benchmark without secondary indexes (unique username/email stay)
+    const noIndexes = /^(1|true|yes)$/i.test(config.get<string>('NO_INDEXES') ?? '');
 
     let repo: IUserProfileRepository;
     switch (impl) {
@@ -20,12 +22,12 @@ const repositoryProvider: Provider = {
         repo = new PostgresUserProfileRepository(new Pool({
           connectionString: config.get<string>('PG_URI', 'postgres://sams:sams@127.0.0.1:5432/sams_media'),
           max: 10,
-        }));
+        }), noIndexes);
         break;
       case 'mongo': {
         const client = new MongoClient(config.get<string>('MONGO_URI', 'mongodb://127.0.0.1:27017'));
         await client.connect();
-        repo = new MongoUserProfileRepository(client, config.get<string>('MONGO_DB', 'sams_media'));
+        repo = new MongoUserProfileRepository(client, config.get<string>('MONGO_DB', 'sams_media'), noIndexes);
         break;
       }
       default:
@@ -33,7 +35,7 @@ const repositoryProvider: Provider = {
     }
 
     await repo.init();
-    logger.log(`User profile repository: ${repo.impl}`);
+    logger.log(`User profile repository: ${repo.impl}${noIndexes ? ' (INDEXES DISABLED)' : ''}`);
     return repo;
   },
 };

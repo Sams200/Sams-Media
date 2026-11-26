@@ -1,0 +1,129 @@
+SHARDING AND REPLICATION FOR SAMS-MEDIA
+========================================
+
+Target architecture
+-------------------
+3 nodes (A, B, C) and 3 shards (1, 2, 3). Each shard has one read/write
+primary and two read-only replicas. Primaries rotate around the ring:
+
+    Node A:  shard1 RW,  shard2 R,  shard3 R
+    Node B:  shard1 R,   shard2 RW, shard3 R
+    Node C:  shard1 R,   shard2 R,  shard3 RW
+
+Every node holds one member of every shard, so load is spread evenly and
+losing any single node still leaves two surviving copies of each shard.
+
+
+HOW TO IMPLEMENT IT
+====================================================================
+
+MongoDB
+-------
+MongoDB has this architecture natively via its sharded cluster model.
+Each shard is deployed as a replica set: rs1, rs2, and rs3 each have 3
+mongod members placed on nodes A/B/C, and replica-set priorities pin the
+primary of rs1 to node A, rs2 to B, and rs3 to C — reproducing the ring
+exactly. A small config-server replica set (3 mongods sharing the nodes)
+holds cluster metadata, and the application connects to a mongos router
+process instead of a single mongod. Three admin commands finish the job:
+addShard x3, enableSharding("sams_media"), and shardCollection on
+user_profiles with a hashed shard key. The application code needs only a
+connection-string change; the mongos router handles routing and
+scatter-gather for queries that do not contain the shard key, and primaries
+are re-elected automatically if a node dies.
+
+PostgreSQL
+----------
+PostgreSQL has no native sharding, so both layers are built manually.
+Nine containers are deployed: per shard, one primary on its "home" node
+and two physical standbys on the other nodes using streaming WAL
+replication (read-only replicas following the primary). The application
+implements the routing itself: a sharded repository holds one connection
+pool per shard primary and routes writes by crc32(username) mod 3; queries
+that cannot route by key (findById, findByInterest, paginated lists) fan
+out to all shards in parallel and merge results in the app. Failover is
+not automatic — a standby is promoted manually with pg_ctl promote, or a
+tool such as Patroni handles it — which is the main operational gap versus
+MongoDB's election-based design.
+
+
+SHARD KEY THEORY
+====================================================================
+
+The shard key decision dominates everything else. A good shard key has
+high cardinality, distributes data and load evenly, and aligns with the
+dominant query patterns, because any query that does not contain the key
+must scatter-gather across all shards and merge results. The key cannot
+usually be changed later without a full resharding / data migration.
+
+Option 1: Partition by username (hashed)
+----------------------------------------
+Pros:
+  - Profile-centric access patterns route perfectly: lookups and updates
+    by username hit exactly one shard.
+  - Hashing flattens skew from name alphabet distributions, giving even
+    storage and load across shards.
+  - Uniqueness of username can still be enforced per-shard, since all
+    rows for a username live on one shard.
+
+Cons:
+  - Any query not keyed by username must fan out to every shard: for this
+    app, findById scatters because UUIDs carry no username information,
+    and interest searches / paginated feeds always scatter-gather and
+    merge.
+  - A single very hot key (e.g. a celebrity profile) always lands on the
+    same shard — hashing cannot fix item-level hotspots.
+  - Renaming a username means physically moving its row to another shard
+    (in MongoDB, shard-key values are immutable).
+
+Option 2: Partition by date created (range on createdAt)
+--------------------------------------------------------
+Pros:
+  - Excellent for time-ordered workloads: "latest profiles", feeds and
+    time-range analytics hit a single contiguous shard, and range queries
+    avoid scatter-gather entirely.
+  - Operational elegance: aging data off is a shard-drop or archive,
+    not millions of deletes; cold shards can live on cheaper storage and
+    each shard stays evenly sized if time windows are bounded.
+
+Cons:
+  - The classic hotspot problem: almost all writes (profile creation) go
+    to the newest shard while older shards sit idle, so ingestion does
+    not scale with cluster size.
+  - Time-sorted reads also concentrate on one shard at a time, wasting
+    the other two nodes' capacity.
+  - Uneven growth if sign-up rates fluctuate, unless time windows are
+    dynamically split (which adds management complexity).
+
+Option 3: Partition by uuidv4 (_id)
+-----------------------------------
+Pros:
+  - Ideal load balancing: UUIDv4 outputs are uniformly random even under
+    a plain modulo hash, so storage and write load spread near-perfectly
+    evenly with zero key management, and there is no temporal hotspot.
+  - Point lookups and updates by id route to one shard, and _id/id is
+    already the primary key, so uniqueness works naturally across shards
+    without coordination.
+
+Cons:
+  - Total loss of locality: no two related rows (e.g. same user or same
+    time window) reliably share a shard, so every non-id query —
+    findByUsername, findByInterest, date-ordered pages — scatter-gathers
+    to all 3 shards and merges in the router/application.
+  - The globally-unique username/email constraints from the relational
+    schema can no longer be enforced cheaply, since the matching row may
+    live on any shard.
+  - Random insertion defeats sequential-write optimizations: UUIDv4 keys
+    scattered across a B-tree increase index randomness, page splits and
+    I/O versus monotonic keys.
+
+Summary
+-------
+Hashed username fits a profile-service best: the dominant access patterns
+(by username/id) stay cheap while list/interest queries scatter-gather, a
+trade MongoDB's mongos router absorbs automatically. Date created is only
+right if recent-data traffic dominates and the hot-shard cost is accepted
+(or mitigated with hashed day-buckets). UUIDv4 gives perfect balance and
+dead-simple routing for writes but punts every relationship-preserving and
+range query to scatter-gather — the right key emerges from "what does the
+app read most," not from "what balances best."

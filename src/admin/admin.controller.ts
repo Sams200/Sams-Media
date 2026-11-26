@@ -28,7 +28,7 @@ export class AdminController {
   }
 
   @Post('bench')
-  @ApiOperation({ summary: 'Run the measured query workload against the active repo' })
+  @ApiOperation({ summary: 'Run the measured query workload against the active repo (all ops issued in parallel)' })
   @ApiQuery({ name: 'ops', required: false, example: 1000 })
   @ApiQuery({ name: 'warmup', required: false, example: 50 })
   bench(

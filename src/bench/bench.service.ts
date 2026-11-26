@@ -60,15 +60,18 @@ export class BenchService {
   }
 
   private async measure(query: string, ops: number, warmup: number, fn: () => Promise<unknown>): Promise<QueryStat> {
-    for (let i = 0; i < warmup; i++) await fn(); // discarded warmup
+    // parallel warmup
+    await Promise.all(Array.from({ length: warmup }, () => fn()));
 
-    const samples: number[] = [];
+    const samples: number[] = Array.from({ length: ops }, () => 0);
     const t0 = performance.now();
-    for (let i = 0; i < ops; i++) {
-      const s = performance.now();
-      await fn();
-      samples.push(performance.now() - s);
-    }
+    await Promise.all(
+      samples.map(async (_, i) => {
+        const s = performance.now();
+        await fn();
+        samples[i] = performance.now() - s;
+      }),
+    );
     const totalMs = performance.now() - t0;
 
     samples.sort((a, b) => a - b);

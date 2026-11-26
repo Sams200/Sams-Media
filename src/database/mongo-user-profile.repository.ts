@@ -10,16 +10,34 @@ export class MongoUserProfileRepository implements IUserProfileRepository, OnMod
   readonly impl: DbImpl = 'mongo';
   private readonly col: Collection<UserDoc>;
 
-  constructor(private readonly client: MongoClient, dbName: string) {
+  constructor(
+    private readonly client: MongoClient,
+    dbName: string,
+    private readonly noIndexes: boolean,
+  ) {
     this.col = client.db(dbName).collection<UserDoc>('user_profiles');
   }
 
   async init(): Promise<void> {
+    if (this.noIndexes) {
+      // unique indexes always stay
+      await Promise.all([
+        this.col.createIndex({ username: 1 }, { unique: true }),
+        this.col.createIndex({ email: 1 }, { unique: true }), // to speed up insertion
+      ]);
+      // make sure stale performance indexes from earlier runs are gone
+      await Promise.all([
+        this.dropIndexIfExists('interests_1'),
+        this.dropIndexIfExists('createdAt_-1__id_1'),
+      ]);
+      return;
+    }
+
     await Promise.all([
       this.col.createIndex({ username: 1 }, { unique: true }),
-      this.col.createIndex({ email: 1 }, { unique: true }),
+      this.col.createIndex({ email: 1 }, { unique: true }), // to speed up insertion
       this.col.createIndex({ interests: 1 }),
-      this.col.createIndex({ createdAt: -1, _id: 1 }), 
+      this.col.createIndex({ createdAt: -1, _id: 1 }),
       // composite index in case two users are created at the same time
     ]);
   }
@@ -95,6 +113,16 @@ export class MongoUserProfileRepository implements IUserProfileRepository, OnMod
 
   async onModuleDestroy(): Promise<void> {
     await this.client.close();
+  }
+
+  // used in no-index mode to drop leftover performance indexes from earlier runs
+  private async dropIndexIfExists(name: string): Promise<void> {
+    try {
+      await this.col.dropIndex(name);
+    } catch (err) {
+      const e = err as { code?: number; codeName?: string };
+      if (e.codeName !== 'IndexNotFound' && e.code !== 27) throw err;
+    }
   }
 
   private toDoc(u: UserProfile): UserDoc {
