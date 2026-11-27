@@ -1,0 +1,19 @@
+problem statement
+objective - fastest response time for some queries
+pagination
+
+
+postgres solution
+    queries
+
+mongo solution
+    ts library
+
+benchmark
+    run in bursts
+    small warmup
+    large batch of async queries
+
+improvements
+    indexing
+    compare before/after indexing
